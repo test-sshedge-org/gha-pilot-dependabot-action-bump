@@ -1,0 +1,60 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+name: P11 live allowlist readback pilot
+"on":
+  push:
+    branches: [p11-live-readback]
+permissions:
+  contents: read
+jobs:
+  readback:
+    name: P11 read policy with the workflow token
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read effective policy without an administrator credential
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=test-sshedge-org/gha-pilot-dependabot-action-bump
+          fixture=sshedge71/test-allowlist-action-src2-1796737202@dae4beca83e030cb438e4a947005b796e5de909c
+          [[ "$GITHUB_REPOSITORY" == "$repo" && "$GITHUB_REF" == refs/heads/p11-live-readback ]]
+          body=$(mktemp)
+          trap 'rm -- "$body"' EXIT
+          unverifiable=0
+          missing=0
+          for resource in "repos/$repo" orgs/test-sshedge-org; do
+            url="https://api.github.com/$resource/actions/permissions/selected-actions"
+            if ! status=$(curl --silent --show-error --max-time 20 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              --output "$body" --write-out '%{http_code}' "$url"); then
+              echo "::error::PILOT_UNVERIFIABLE: transport failure reading $resource"
+              unverifiable=1
+              continue
+            fi
+            if [[ "$status" != 200 ]]; then
+              echo "::error::PILOT_UNVERIFIABLE: $resource returned HTTP $status"
+              unverifiable=1
+            elif ! jq -e '.patterns_allowed | type == "array" and all(.[]; type == "string")' "$body" >/dev/null; then
+              echo "::error::PILOT_UNVERIFIABLE: malformed policy response for $resource"
+              unverifiable=1
+            elif ! jq -e --arg fixture "$fixture" '.patterns_allowed | index($fixture) != null' "$body" >/dev/null; then
+              echo "::error::PILOT_APPROVED_NOT_LIVE: exact fixture absent in $resource"
+              missing=1
+            else
+              echo "P11 readback: $resource returned HTTP 200 and includes the exact fixture"
+            fi
+          done
+          [[ "$unverifiable" == 0 && "$missing" == 0 ]]
