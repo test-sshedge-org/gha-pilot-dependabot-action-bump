@@ -1,0 +1,92 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Test-only live catalog observer
+
+on:
+  workflow_run:
+    workflows: [Dependabot action probe]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  catalog-proof:
+    if: >-
+      github.repository == 'test-sshedge-org/gha-pilot-dependabot-action-bump' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('[49121083114,49138638827,49139181775]'), github.event.workflow_run.id)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    steps:
+      - name: Resolve the live PR from GitHub metadata without running its code
+        id: fixture
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          dir=$(mktemp -d "$RUNNER_TEMP/issue8.XXXXXXXX")
+          if ! gh api --hostname github.com --method GET \
+            "repos/$GITHUB_REPOSITORY/contents/fixtures/issue8_live_catalog.py?ref=$GITHUB_WORKFLOW_SHA" |
+            jq -er 'select(.type == "file" and .encoding == "base64" and (.size > 0)) | .content' |
+            base64 --decode > "$dir/check.py"; then
+            echo "::error::UNVERIFIABLE: immutable checker could not be read"
+            exit 2
+          fi
+          python3 -I "$dir/check.py" resolve "$GITHUB_EVENT_PATH" "$dir/pin"
+          printf 'checker_revision=%s\n' "$GITHUB_WORKFLOW_SHA"
+          printf 'dir=%s\n' "$dir" >> "$GITHUB_OUTPUT"
+      - name: Mint a catalog-only token from the trusted observer identity
+        id: catalog-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CATALOG_READER_APP_CLIENT_ID }}
+          owner: test-sshedge-org
+          repositories: gha-pilot-catalog-publication
+          permission-contents: read
+      - name: Read the independently pinned private fixture
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.catalog-token.outputs.token }}
+          TRUSTED_DIR: ${{ steps.fixture.outputs.dir }}
+          CATALOG_REPO: test-sshedge-org/gha-pilot-catalog-publication
+          CATALOG_SHA: 1d3e3ca463592a1dc9ade2aac47a6f29dcaa5fa3
+          CATALOG_BLOB: 3793470cf2835b20385d8fbd3b07be5b1056c4af
+        run: |
+          scope=$(gh api --hostname github.com --method GET installation/repositories \
+            --jq 'if .total_count == 1 then .repositories[0].full_name else "" end')
+          if [[ "$scope" != "$CATALOG_REPO" ]]; then
+            echo "::error::UNVERIFIABLE: App token was not limited to the fixture repository"
+            exit 2
+          fi
+          if ! gh api --hostname github.com --method GET \
+            "repos/$CATALOG_REPO/contents/fixtures/trusted-catalog/fixture-actions.json?ref=$CATALOG_SHA" |
+            jq -er --arg oid "$CATALOG_BLOB" 'select(.type == "file" and .sha == $oid and .encoding == "base64") | .content' |
+            base64 --decode > "$TRUSTED_DIR/catalog.json"; then
+            echo "::error::UNVERIFIABLE: pinned catalog could not be read"
+            exit 2
+          fi
+          printf 'catalog_revision=%s\n' "$CATALOG_SHA"
+      - name: Compare synthetic pin without an App token in scope
+        shell: bash
+        env:
+          TRUSTED_DIR: ${{ steps.fixture.outputs.dir }}
+        run: python3 -I "$TRUSTED_DIR/check.py" compare "$TRUSTED_DIR/pin" "$TRUSTED_DIR/catalog.json"
