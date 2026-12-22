@@ -117,3 +117,37 @@ scheduled run.
 
 Run the mocked acceptance tests locally with
 `uv run --no-project --with pytest python -m pytest fixtures/test_issue8_scheduled_reconciler.py`.
+
+## Exact-head status transport canary
+
+The [manual canary](.github/workflows/issue12-status-transport.yml) proves
+that a status can be sent to a disposable draft PR's exact head. It is not
+a policy verdict: it uses no private catalog, OIDC grant, or consumer
+checker. It does not check out any PR code, read PR artifacts, set branch
+rules, or touch the frozen PRs above.
+
+1. Review and land the workflow on this test repository's `main`. Create a
+   separate draft PR from `pilot/issue12-status-target` to `main` containing
+   only an inert fixture change. Do not reuse one of the held fixture PRs.
+2. Verify branch protection and applicable rulesets do not require
+   `qcom-actions-pilot/status-transport`. Record the draft PR number and
+   full head SHA. Run **Test-only exact-head status transport** on `main`
+   with those inputs, leaving `publish` off. Require `PREVIEW` and verify no
+   status was posted.
+3. There is a separate writer job with `statuses: write`; only enable it for
+   an original manual run with `publish` on after the preview succeeds. It
+   rechecks the draft's base and head before posting, then verifies them
+   again. Confirm the marker appears once on the intended head, links to the
+   workflow run, and says **Transport proof only; policy not evaluated**.
+   A head change racing the API write can leave a marker on the previous
+   immutable SHA, never on a new head. Such a run is not successful proof.
+
+The reader has no status-write permission. Neither job changes merge
+requirements or grants access to the private catalog. This does not yet
+publish actual checker results or prove effective lockfile targeting.
+
+Run the transport tests without GitHub writes:
+
+```bash
+UV_NO_ENV_FILE=1 uv run --no-project python -m unittest discover -s fixtures -p test_issue12_status_transport.py -q
+```

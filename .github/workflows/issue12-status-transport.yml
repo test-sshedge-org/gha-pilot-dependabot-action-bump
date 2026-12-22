@@ -1,0 +1,102 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Test-only exact-head status transport
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Number of the disposable draft PR
+        required: true
+        type: string
+      head_sha:
+        description: Exact current head SHA of the draft PR
+        required: true
+        type: string
+      publish:
+        description: Publish a non-required transport marker after the preview
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: issue12-status-transport
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    name: Preview the disposable PR
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'test-sshedge-org/gha-pilot-dependabot-action-bump' &&
+      github.repository_id == '1495107281' && github.ref == 'refs/heads/main' &&
+      github.sha == github.workflow_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read # Read the canary script at this workflow's commit.
+      pull-requests: read # Verify the draft PR and record its current base and head.
+    outputs:
+      head: ${{ steps.target.outputs.head }}
+      base: ${{ steps.target.outputs.base }}
+    steps:
+      - name: Verify the disposable PR without writing
+        id: target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANARY_PR: ${{ inputs.pr_number }}
+          CANARY_HEAD: ${{ inputs.head_sha }}
+        run: |
+          script="$RUNNER_TEMP/issue12_status_transport.py"
+          gh api --hostname github.com --method GET \
+            "repos/$GITHUB_REPOSITORY/contents/fixtures/issue12_status_transport.py?ref=$GITHUB_WORKFLOW_SHA" |
+            jq -er 'select(.type == "file" and .path == "fixtures/issue12_status_transport.py" and
+              .encoding == "base64" and .size > 0 and .size < 32768).content' |
+            base64 --decode > "$script"
+          test -s "$script"
+          python3 -I "$script" preview
+
+  publish:
+    name: Post the exact-head transport marker
+    if: inputs.publish && needs.preview.result == 'success'
+    needs: preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read # Read the reviewed canary script, never the PR checkout.
+      pull-requests: read # Recheck the draft PR before and after the write.
+      statuses: write # Publish only the non-required marker to the exact SHA.
+    steps:
+      - name: Recheck the PR and publish only to the previewed head
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANARY_PR: ${{ inputs.pr_number }}
+          CANARY_HEAD: ${{ needs.preview.outputs.head }}
+          CANARY_BASE: ${{ needs.preview.outputs.base }}
+        run: |
+          script="$RUNNER_TEMP/issue12_status_transport.py"
+          gh api --hostname github.com --method GET \
+            "repos/$GITHUB_REPOSITORY/contents/fixtures/issue12_status_transport.py?ref=$GITHUB_WORKFLOW_SHA" |
+            jq -er 'select(.type == "file" and .path == "fixtures/issue12_status_transport.py" and
+              .encoding == "base64" and .size > 0 and .size < 32768).content' |
+            base64 --decode > "$script"
+          test -s "$script"
+          python3 -I "$script" publish
