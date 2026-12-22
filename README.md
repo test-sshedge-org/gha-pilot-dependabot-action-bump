@@ -48,3 +48,33 @@ or `UNVERIFIABLE` (trust, access, or input validation failed).
 This proves private catalog access for three kinds of existing PR data. It
 does not prove an automatic PR trigger, check Actions runtime permission, or
 set a merge requirement.
+
+## Scheduled OIDC canary
+
+The [schedule-only workflow](.github/workflows/issue8-scheduled-catalog.yml)
+is for `test-sshedge-org/gha-pilot-dependabot-action-bump` (ID `1495107281`)
+on default branch `main`. It is scheduled for 10:17 UTC on December 23–26,
+2026. The UTC year/date guard skips the proof outside that window, and
+manual reruns do not count. This canary does not read PRs, run PR code, or
+publish reports or statuses.
+
+1. After review and merge, confirm the existing read-only test App's
+   Workload federation **Selected events** picker supports `schedule`.
+   Use **only** `schedule`, this repository, branch `main`, and the exact
+   workflow path above. Add `workflow_sha` equal to the reviewed **landed
+   default-branch commit**, not the proposal SHA. If `schedule` is unavailable,
+   stop; never select **All events**. Use the existing non-secret
+   `CATALOG_READER_APP_CLIENT_ID`; no PEM or App secret is needed.
+2. Wait for an original scheduled run at that SHA. GitHub can delay or drop
+   scheduled runs, and a later default-branch commit no longer matches the
+   policy. Require `PASS [NEGATIVE_CONTROL]` (HTTP 404), `PASS [SCOPE]` (only
+   the private catalog), `PASS [PINNED_BLOB]` (pinned revision and hash), and
+   `Token revoked` in the App action's post-job step. No catalog bytes or
+   credentials are printed. A skip, startup failure, or `UNVERIFIABLE`
+   annotation is not proof. HTTP 2xx for the ordinary token is a failed
+   control. A missing or failed revocation is incomplete even if the job is
+   green; the action can warn without failing the job.
+3. After collecting evidence or when the window ends, disable/remove this
+   workflow and remove only its federation policy. The date guard prevents
+   OIDC exchange in later years even if the cron is left enabled. If the
+   window is missed, review new dates and bind only the new landed SHA.

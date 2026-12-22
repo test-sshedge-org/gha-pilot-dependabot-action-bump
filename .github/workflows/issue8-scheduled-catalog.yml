@@ -1,0 +1,122 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Test-only scheduled catalog canary
+
+on:
+  schedule:
+    - cron: '17 10 23-26 12 *'
+
+permissions: {}
+
+concurrency:
+  group: issue8-scheduled-catalog
+  cancel-in-progress: false
+
+jobs:
+  catalog-proof:
+    name: Prove scheduled OIDC catalog access
+    if: >-
+      github.event_name == 'schedule' && github.run_attempt == '1' &&
+      github.repository == 'test-sshedge-org/gha-pilot-dependabot-action-bump' &&
+      github.repository_id == '1495107281' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Ordinary consumer token for the negative control.
+      id-token: write # Keyless exchange for the read-only test App.
+    env:
+      CATALOG_REPO: test-sshedge-org/gha-pilot-catalog-publication
+      CATALOG_SHA: 1d3e3ca463592a1dc9ade2aac47a6f29dcaa5fa3
+      CATALOG_BLOB: 3793470cf2835b20385d8fbd3b07be5b1056c4af
+      CATALOG_PATH: fixtures/trusted-catalog/fixture-actions.json
+    steps:
+      - name: Check the UTC window and ordinary token denial
+        id: preflight
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_CLIENT_ID: ${{ vars.CATALOG_READER_APP_CLIENT_ID }}
+        run: |
+          # Cron has no year; delayed runs and later years must not request OIDC.
+          if ! today=$(date -u +%F); then
+            echo '::error::UNVERIFIABLE [WINDOW]: could not determine UTC date'
+            exit 2
+          fi
+          case "$today" in
+            2026-12-2[3-6]) ;;
+            *) echo 'SKIPPED [WINDOW]: outside 2026-12-23 through 2026-12-26 UTC'; exit 0 ;;
+          esac
+          if [[ -z "$APP_CLIENT_ID" || -z "$GH_TOKEN" ]]; then
+            echo '::error::UNVERIFIABLE [SETUP]: missing test App client ID or consumer token'
+            exit 2
+          fi
+          if ! status=$(curl --disable --silent --max-time 20 --output /dev/null \
+            --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$CATALOG_REPO/contents/$CATALOG_PATH?ref=$CATALOG_SHA"); then
+            echo '::error::UNVERIFIABLE [NEGATIVE_CONTROL]: could not reach GitHub'
+            exit 2
+          fi
+          case "$status" in
+            404) echo 'PASS [NEGATIVE_CONTROL]: consumer token denied (HTTP 404)' ;;
+            2??) echo '::error::FAIL [NEGATIVE_CONTROL]: consumer token could read the fixture'; exit 2 ;;
+            *) printf '::error::UNVERIFIABLE [NEGATIVE_CONTROL]: expected HTTP 404, got %s\n' "$status"; exit 2 ;;
+          esac
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Mint a catalog-only installation token via OIDC
+        if: steps.preflight.outputs.ready == 'true'
+        id: catalog-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CATALOG_READER_APP_CLIENT_ID }}
+          owner: test-sshedge-org
+          repositories: gha-pilot-catalog-publication
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Verify one-repository scope and hash the pinned private blob
+        if: steps.catalog-token.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.catalog-token.outputs.token }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::error::UNVERIFIABLE [FEDERATION]: no installation token returned'
+            exit 2
+          fi
+          if ! scope=$(gh api --hostname github.com --method GET installation/repositories \
+            --jq 'select(.total_count == 1 and (.repositories | length) == 1 and .repositories[0].private == true) |
+              .repositories[0].full_name' 2>/dev/null) || [[ "$scope" != "$CATALOG_REPO" ]]; then
+            echo '::error::UNVERIFIABLE [SCOPE]: token is not verified as private catalog-only'
+            exit 2
+          fi
+          printf 'PASS [SCOPE]: %s\n' "$scope"
+          if ! actual=$(gh api --hostname github.com --method GET \
+            "repos/$CATALOG_REPO/contents/$CATALOG_PATH?ref=$CATALOG_SHA" 2>/dev/null |
+            jq -er --arg oid "$CATALOG_BLOB" \
+              'select(.type == "file" and .sha == $oid and .encoding == "base64") |
+                .content | select(type == "string" and length > 0)' 2>/dev/null |
+            base64 --decode 2>/dev/null | git hash-object --stdin 2>/dev/null) ||
+            [[ "$actual" != "$CATALOG_BLOB" ]]; then
+            echo '::error::UNVERIFIABLE [PINNED_BLOB]: could not read and verify the exact pinned blob'
+            exit 2
+          fi
+          printf 'PASS [PINNED_BLOB]: revision=%s blob=%s\n' "$CATALOG_SHA" "$CATALOG_BLOB"
+      - name: Classify failed OIDC exchange or token mint
+        if: failure() && steps.catalog-token.outcome == 'failure'
+        shell: bash
+        run: |
+          echo '::error::UNVERIFIABLE [FEDERATION]: OIDC exchange or installation token mint failed'
