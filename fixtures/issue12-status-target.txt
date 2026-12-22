@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+Disposable marker for the exact-head status transport canary.
+This fixture does not change a workflow or assert a policy result.
