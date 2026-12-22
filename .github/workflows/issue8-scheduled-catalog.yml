@@ -19,7 +19,7 @@ name: Test-only scheduled catalog canary
 
 on:
   schedule:
-    - cron: '17 10 23-26 12 *'
+    - cron: '7,22,37,52 5-9 22 12 *'
 
 permissions: {}
 
@@ -53,13 +53,13 @@ jobs:
           APP_CLIENT_ID: ${{ vars.CATALOG_READER_APP_CLIENT_ID }}
         run: |
           # Cron has no year; delayed runs and later years must not request OIDC.
-          if ! today=$(date -u +%F); then
-            echo '::error::UNVERIFIABLE [WINDOW]: could not determine UTC date'
+          if ! hour=$(date -u +%FT%H); then
+            echo '::error::UNVERIFIABLE [WINDOW]: could not determine UTC hour'
             exit 2
           fi
-          case "$today" in
-            2026-12-2[3-6]) ;;
-            *) echo 'SKIPPED [WINDOW]: outside 2026-12-23 through 2026-12-26 UTC'; exit 0 ;;
+          case "$hour" in
+            2026-12-22T0[5-9]) ;;
+            *) echo 'SKIPPED [WINDOW]: outside 05:00–10:00 UTC on 2026-12-22'; exit 0 ;;
           esac
           if [[ -z "$APP_CLIENT_ID" || -z "$GH_TOKEN" ]]; then
             echo '::error::UNVERIFIABLE [SETUP]: missing test App client ID or consumer token'

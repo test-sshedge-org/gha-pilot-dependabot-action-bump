@@ -53,10 +53,11 @@ set a merge requirement.
 
 The [schedule-only workflow](.github/workflows/issue8-scheduled-catalog.yml)
 is for `test-sshedge-org/gha-pilot-dependabot-action-bump` (ID `1495107281`)
-on default branch `main`. It is scheduled for 10:17 UTC on December 23–26,
-2026. The UTC year/date guard skips the proof outside that window, and
-manual reruns do not count. This canary does not read PRs, run PR code, or
-publish reports or statuses.
+on default branch `main`. On December 22, 2026, it is scheduled every 15
+minutes at `:07`, `:22`, `:37`, and `:52` UTC from 05:07 through 09:52 UTC.
+The guard skips the proof outside 05:00–10:00 UTC that day, and manual
+reruns do not count. This canary does not read PRs, run PR code, or publish
+reports or statuses.
 
 1. After review and merge, confirm the existing read-only test App's
    Workload federation **Selected events** picker supports `schedule`.
