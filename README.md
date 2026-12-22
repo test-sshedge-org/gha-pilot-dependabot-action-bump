@@ -79,3 +79,41 @@ reports or statuses.
    workflow and remove only its federation policy. The date guard prevents
    OIDC exchange in later years even if the cron is left enabled. If the
    window is missed, review new dates and bind only the new landed SHA.
+
+## Read-only scheduled PR reconciliation
+
+The separate [scheduled reconciler](.github/workflows/issue8-scheduled-reconciler.yml)
+leaves the manual proof and scheduled access canary unchanged. It schedules
+original runs on December 22, 2026 at `:07`, `:22`, `:37`, and `:52` UTC
+from 07:07 to 10:52, with a runner UTC gate of 07:00–11:00 that day.
+It does not accept dispatches or reruns, and GitHub can delay or drop a
+scheduled run.
+
+- After review and landing, the test App owner must authorize **only** the
+  `schedule` event, test repository, `main`, and this exact workflow path
+  and landed `workflow_sha`. If selected `schedule` is unavailable or the
+  window is missed, stop; do not broaden federation. It uses the existing
+  non-secret `CATALOG_READER_APP_CLIENT_ID`. A later `main` commit needs new
+  review and an exact-SHA grant.
+- The ordinary token must receive HTTP 404 for the pinned private fixture.
+  The federated token requests only the private synthetic catalog repository
+  and `contents:read`. The checker verifies the exact catalog commit, checks
+  the Git blob ID against the decoded bytes, and never saves the catalog.
+  Verify `Token revoked` in the App action's post-job step; a revocation
+  warning or missing revocation leaves the hosted proof incomplete.
+- The only PR inputs are #1 (Dependabot), #2 (fork), and #3 (human). Their
+  REST PR base snapshots are pinned at `7aa394a9436da49d690c55bb50ae2acc5f4c36dc`
+  (`main` for #1/#2, `p10-queue-base` for #3); they are not moving branch
+  tips. The checker uses only immutable base/head comparisons with one
+  modified fixture workflow, reads that workflow as bytes, and rechecks the
+  original PR's metadata before reporting. It does not check out or execute
+  PR code, consume artifacts, or publish checks or statuses.
+- Successful evidence includes the negative control, catalog scope,
+  catalog commit/blob, and one result per fixture with its pinned base and
+  head. `APPROVED` means the fixture pin matched; `UNAPPROVED` means a
+  verified pin was absent; `UNVERIFIABLE` is not a decision, including for
+  changed, unreadable, closed, or unsupported snapshots. There is no merge
+  or deployment gate.
+
+Run the mocked acceptance tests locally with
+`uv run --no-project --with pytest python -m pytest fixtures/test_issue8_scheduled_reconciler.py`.
