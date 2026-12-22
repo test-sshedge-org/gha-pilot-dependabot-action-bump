@@ -1,0 +1,102 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Test-only scheduled PR reconciliation
+
+on:
+  schedule:
+    - cron: '7,22,37,52 7-10 22 12 *'
+
+permissions: {}
+
+concurrency:
+  group: issue8-scheduled-reconciler
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    name: Reconcile the three frozen test PRs
+    if: >-
+      github.event_name == 'schedule' && github.run_attempt == '1' &&
+      github.repository == 'test-sshedge-org/gha-pilot-dependabot-action-bump' &&
+      github.repository_id == '1495107281' && github.ref == 'refs/heads/main' &&
+      github.sha == github.workflow_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Read the immutable checker and fixture workflow snapshots.
+      pull-requests: read # Read and recheck the original fixture PR metadata.
+      id-token: write # Exchange this workflow's identity for a read-only App token.
+    steps:
+      - name: Check UTC window, load trusted checker and confirm ordinary token denial
+        id: preflight
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_CLIENT_ID: ${{ vars.CATALOG_READER_APP_CLIENT_ID }}
+        run: |
+          # Cron has no year. Check runner time before requesting federation.
+          if ! hour=$(date -u +%FT%H); then
+            echo '::error::UNVERIFIABLE [WINDOW]: could not determine UTC hour'
+            exit 2
+          fi
+          case "$hour" in
+            2026-12-22T0[7-9]|2026-12-22T10) ;;
+            *) echo 'SKIPPED [WINDOW]: outside 07:00–11:00 UTC on 2026-12-22'; exit 0 ;;
+          esac
+          if [[ -z "$APP_CLIENT_ID" || -z "$GH_TOKEN" || ! "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::UNVERIFIABLE [SETUP]: missing test identity or immutable workflow revision'
+            exit 2
+          fi
+          umask 077
+          if ! gh api --hostname github.com --method GET \
+            "repos/$GITHUB_REPOSITORY/contents/fixtures/issue8_scheduled_reconciler.py?ref=$GITHUB_WORKFLOW_SHA" 2>/dev/null |
+            jq -er 'select(.type == "file" and .path == "fixtures/issue8_scheduled_reconciler.py" and
+              .encoding == "base64" and (.size > 0) and (.size < 65536)) |
+              .content | select(type == "string" and length > 0)' 2>/dev/null |
+            base64 --decode > ./.issue8-reconciler.py 2>/dev/null || [[ ! -s ./.issue8-reconciler.py ]]; then
+            echo '::error::UNVERIFIABLE [CHECKER]: immutable checker could not be read'
+            exit 2
+          fi
+          python3 -I ./.issue8-reconciler.py control
+          printf 'checker_revision=%s\n' "$GITHUB_WORKFLOW_SHA"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      - name: Mint a catalog-only installation token via OIDC
+        if: steps.preflight.outputs.ready == 'true'
+        id: catalog-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CATALOG_READER_APP_CLIENT_ID }}
+          owner: test-sshedge-org
+          repositories: gha-pilot-catalog-publication
+          permission-contents: read
+          skip-token-revoke: false
+
+      - name: Reconcile immutable PR snapshots as data
+        if: steps.catalog-token.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_TOKEN: ${{ steps.catalog-token.outputs.token }}
+        run: python3 -I ./.issue8-reconciler.py reconcile
+
+      - name: Report federation failure
+        if: failure() && steps.catalog-token.outcome == 'failure'
+        shell: bash
+        run: |
+          echo '::error::UNVERIFIABLE [FEDERATION]: no catalog token was issued'
